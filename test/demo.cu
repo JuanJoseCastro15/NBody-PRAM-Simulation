@@ -3,31 +3,11 @@
 #include <cstring>
 #include <random>
 
+#include "escenarios.hpp"
 #include "nbody.cuh"
 
 using namespace nbody;
 using Clock = std::chrono::steady_clock;
-
-// Dos masas dominantes que se acercan + estrellas en una esfera (escenario de juguete)
-static State escenario_colision(int n_estrellas, unsigned semilla = 42) {
-    const int n = n_estrellas + 2;
-    State s;
-    s.resize(n);
-    std::mt19937 rng(semilla);
-    std::uniform_real_distribution<float> U(-1.f, 1.f);
-
-    s.x[0] = -15.f; s.y[0] = -2.f; s.vx[0] =  0.5f; s.m[0] = 1000.f;
-    s.x[1] =  15.f; s.y[1] =  2.f; s.vx[1] = -0.5f; s.m[1] = 1000.f;
-
-    for (int i = 2; i < n; ++i) {
-        float px, py, pz;
-        do { px = U(rng); py = U(rng); pz = U(rng); } while (px*px + py*py + pz*pz > 1.f);
-        s.x[i] = 20.f * px; s.y[i] = 20.f * py; s.z[i] = 20.f * pz;
-        s.vx[i] = 0.1f * U(rng); s.vy[i] = 0.1f * U(rng); s.vz[i] = 0.1f * U(rng);
-        s.m[i] = 1.f;
-    }
-    return s;
-}
 
 static float max_diff(const State& a, const State& b, float& escala) {
     float d = 0.f;
@@ -96,7 +76,7 @@ static void benchmark(const Params& p) {
 // Guarda la trayectoria de las dos masas dominantes (cada 20 pasos)
 static void trayectoria(const Params& p) {
     State s = escenario_colision(4094);  // N = 4096
-    std::FILE* f = std::fopen("trayectoria.csv", "w");
+    std::FILE* f = std::fopen("results/trayectoria.csv", "w");
     std::fprintf(f, "paso,x0,y0,z0,x1,y1,z1\n");
     for (int c = 0; c <= 100; ++c) {
         std::fprintf(f, "%d,%f,%f,%f,%f,%f,%f\n", c * 20, s.x[0], s.y[0], s.z[0], s.x[1], s.y[1], s.z[1]);

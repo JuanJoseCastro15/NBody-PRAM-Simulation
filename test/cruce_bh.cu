@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
     std::printf("%8s %11s %11s %11s %9s %9s %9s\n", "N", "GPU[ms/p]", "BH[ms/p]", "RAM[ms/p]",
                 "speedup", "err_rms%", "err_max%");
 
-    std::FILE* f = std::fopen("cruce.csv", "w");
+    std::FILE* f = std::fopen("results/cruce.csv", "w");
     std::fprintf(f, "N,gpu_ms,bh_ms,ram_ms,err_rms,err_max,pasos,theta\n");
 
     std::vector<double> ns, sp;

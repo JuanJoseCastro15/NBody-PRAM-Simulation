@@ -3,7 +3,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-d = pd.read_csv("cruce_p.csv")
+d = pd.read_csv("results/cruce_p.csv")
 fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.8))
 
 for p, g in d.groupby("p"):
@@ -23,5 +23,5 @@ ax[1].set_title("Speedup de All-Pairs (p procesadores) sobre Barnes–Hut")
 ax[1].grid(True, which="both", alpha=0.3); ax[1].legend(fontsize=8)
 
 fig.tight_layout()
-fig.savefig("cruce_p.png", dpi=150, bbox_inches="tight")
+fig.savefig("docs/img/cruce_p.png", dpi=150, bbox_inches="tight")
 print("Guardado: cruce_p.png")

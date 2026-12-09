@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-d = pd.read_csv("cruce.csv")
+d = pd.read_csv("results/cruce.csv")
 N = d.N.values.astype(float)
 sp = d.bh_ms.values / d.gpu_ms.values  # T_BH(CPU) / T_AllPairs(GPU)
 
@@ -45,5 +45,5 @@ ax[2].set_title(f"Error de Barnes–Hut (θ = {d.theta.iloc[0]:.2f})")
 ax[2].grid(True, which="both", alpha=0.3); ax[2].legend()
 
 fig.tight_layout()
-fig.savefig("cruce.png", dpi=150, bbox_inches="tight")
+fig.savefig("docs/img/cruce.png", dpi=150, bbox_inches="tight")
 print("Guardado: cruce.png" + (f" | cruce estimado N* ≈ {cruce:,.0f}" if cruce else ""))

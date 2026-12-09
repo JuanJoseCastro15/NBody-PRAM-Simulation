@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
         run_gpu(w, prm, 2, r, ms);
     }
 
-    std::FILE* f = std::fopen("cruce_p.csv", "w");
+    std::FILE* f = std::fopen("results/cruce_p.csv", "w");
     std::fprintf(f, "p,N,gpu_ms,bh_ms,pasos\n");
     std::vector<double> Ns;
     std::vector<std::vector<double>> sp(cols.size());
