@@ -1,7 +1,7 @@
 #pragma once
 #include <random>
 
-#include "nbody.cuh"
+#include "nbody_core.hpp"
 
 namespace nbody {
 

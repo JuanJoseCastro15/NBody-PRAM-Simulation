@@ -1,0 +1,716 @@
+\documentclass[acmsmall]{acmart}
+
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{xcolor}
+\graphicspath{{./}{../docs/img/}}  % busca las figuras aquí (Overleaf) y en docs/img (repositorio)
+
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    Bib\TeX}}}
+
+\setcopyright{acmlicensed}
+\copyrightyear{2026}
+\acmYear{2026}
+\acmJournal{TALG}
+\acmVolume{1}
+\acmNumber{1}
+\acmArticle{1}
+\acmMonth{12}
+\settopmatter{printacmref=false}
+
+\newcommand{\Ord}{\mathcal{O}}
+% Marcador visible en rojo: busca "PENDIENTE" en el PDF antes de entregar
+\newcommand{\pend}[1]{\textcolor{red}{\textbf{[PENDIENTE: #1]}}}
+
+\begin{document}
+
+\title[N-Body bajo el modelo PRAM]{NBody-PRAM-Simulation: Análisis Teórico y Evaluación Experimental de un Algoritmo All-Pairs con Teselado bajo el Modelo PRAM}
+
+\author{Juan José de Jesús Castro Guerrero}
+\authornote{Both authors contributed equally to this research.}
+\email{juancastroguerrero@gmail.com}
+\affiliation{%
+  \institution{CETYS Universidad}
+  \city{Tijuana}
+  \state{B.C}
+  \country{México}
+}
+\author{Adrian Abraham Flores}
+\correspondingauthor
+\authornotemark[1]
+\email{abraham.flores@cetys.edu.mx}
+\affiliation{%
+  \institution{CETYS Universidad}
+  \city{Tijuana}
+  \state{B.C}
+  \country{México}
+}
+
+\renewcommand{\shortauthors}{Castro Guerrero y Flores}
+
+\begin{abstract}
+Este artículo estudia, bajo el modelo Parallel Random Access Machine (PRAM) de lectura concurrente y escritura exclusiva (CREW), un algoritmo de interacción directa Todos contra Todos (\textit{All-Pairs}) para simular un sistema de $N$ cuerpos con dos masas dominantes, y lo compara con su versión secuencial (RAM) y con el algoritmo de Barnes--Hut ejecutado en CPU. Formalizamos el problema, refinamos un algoritmo con teselado (\textit{tiling}) en memoria compartida, demostramos su correctitud y obtenemos un trabajo $W(N)=\Theta(N^2)$, una profundidad $D(N)=\Theta(N)$ y un tiempo con $p$ procesadores $T_p=\Theta(N^2/p+N)$. Implementamos el algoritmo en CUDA y lo medimos en una GPU de consumo. Los tiempos muestran los dos regímenes previstos (lineal y cuadrático en $N$) y la saturación en $p\approx N$. Frente a Barnes--Hut, el All-Pairs con $p$ procesadores limitado es superado a partir de $N\approx 1.3\times10^{3}$ ($p=32$), $1.9\times10^{4}$ ($p=128$) y $1.4\times10^{5}$ ($p=512$); con la GPU completa no se observa cruce hasta $N=131\,072$, con una ventaja máxima de entre $69\times$ y $93\times$ (según la corrida) en $N=8\,192$. Barnes--Hut introduce un error cuadrático medio cercano a $0.7\,\%$ con $\theta=0.5$. Discutimos qué aspectos de la GPU el modelo PRAM captura y cuáles no.
+\end{abstract}
+
+\keywords{N-body, PRAM, All-Pairs, Barnes--Hut, trabajo y profundidad, CUDA, teselado}
+
+\maketitle
+
+%==========================================================
+\section{Introduction}
+
+\subsection{Problem Context and Motivation}
+La simulación de $N$ cuerpos que interactúan gravitacionalmente es un problema central de la astrofísica computacional (evolución de cúmulos estelares y galaxias, colisiones entre sistemas), y su estructura de cómputo ---acumular, para cada cuerpo, la contribución de todos los demás--- aparece también en otros problemas de partículas. El método directo \textit{All-Pairs} evalúa las $N^2$ interacciones en cada paso de tiempo: es costoso para $N$ grande, pero es exacto (no usa aproximaciones espaciales) y es altamente paralelizable, por lo que se ejecuta eficientemente en GPU \cite{nyland2007fast}. Los métodos jerárquicos, como Barnes--Hut \cite{barnes1986hierarchical}, reducen el costo asintótico a cambio de exactitud, de modo que la elección entre ambos depende de $N$ y del paralelismo disponible.
+
+Este trabajo usa ese problema para estudiar cuánto del paralelismo disponible captura el modelo PRAM y en qué puntos el modelo deja de describir una arquitectura real. La pregunta que guía el proyecto es: \textit{¿qué tan bien predice el modelo PRAM (trabajo, profundidad y principio de Brent) el comportamiento de un kernel All-Pairs con teselado en una GPU, y a partir de qué tamaño $N$ es preferible un algoritmo de menor orden asintótico ejecutado en CPU?}
+
+\subsection{Objectives}
+\begin{enumerate}
+    \item Formalizar el problema de un paso de simulación de $N$ cuerpos con interacción directa.
+    \item Diseñar un algoritmo secuencial de referencia (RAM) y un algoritmo paralelo con teselado, mapeado al modelo PRAM CREW.
+    \item Analizar su trabajo, profundidad, tiempo con $p$ procesadores y espacio, y demostrar su correctitud.
+    \item Implementar el algoritmo en CUDA y validarlo experimentalmente en un escenario de colisión de dos masas dominantes.
+    \item Comparar el tiempo predicho con el medido, y comparar el All-Pairs paralelo con Barnes--Hut en CPU para determinar el tamaño $N$ a partir del cual este último resulta más rápido.
+\end{enumerate}
+
+\subsection{Description of the Problem's Relevance}
+El problema es relevante por tres razones. Primero, es un caso canónico de algoritmo con trabajo $\Theta(N^2)$ y abundante paralelismo, ideal para estudiar eficiencia paralela. Segundo, permite ilustrar la diferencia entre \textit{trabajo} y \textit{profundidad} y el uso del principio de Brent para razonar sobre $p<N$ procesadores. Tercero, una GPU no es una PRAM (tiene memoria jerárquica, ejecución por grupos de hilos y no hay sincronía global), de modo que el problema permite identificar con precisión qué aspectos del hardware el modelo no captura.
+
+\paragraph{Contribuciones.} (i) Un algoritmo All-Pairs con teselado, especificado con precisión y con los defectos de una primera versión corregidos; (ii) una prueba de correctitud; (iii) un análisis de trabajo, profundidad, tiempo, espacio y tráfico de memoria bajo PRAM CREW; (iv) una evaluación experimental que contrasta lo predicho con lo medido, incluida la comparación con Barnes--Hut; y (v) una implementación abierta y reproducible.
+
+\paragraph{Alcance físico.} Se usa mecánica newtoniana con suavizado gravitacional. No se modela relatividad general: las ``masas dominantes'' son cuerpos puntuales de masa grande, sin horizonte de eventos ni emisión de ondas gravitacionales. El estudio es de complejidad algorítmica, no de astrofísica.
+
+\paragraph{Organización.} Las Secciones~\ref{sec:problem} a~\ref{sec:algorithm} definen el problema, los conceptos previos, el trabajo relacionado y el algoritmo; la Sección~\ref{sec:refinement} lo refina; las Secciones~\ref{sec:correctness} y~\ref{sec:complexity} analizan su correctitud y su complejidad; la Sección~\ref{sec:experiments} presenta la evaluación experimental, la Sección~\ref{sec:discussion} la discute y la Sección~\ref{sec:conclusion} concluye.
+
+%==========================================================
+\section{Problem Definition}\label{sec:problem}
+
+\subsection{Input}
+\begin{itemize}
+    \item Un conjunto de $N=N_s+M$ cuerpos, con $N_s$ estrellas y $M=2$ masas dominantes: $S=\{p_0,p_1,\dots,p_{N-1}\}$.
+    \item Para cada $p_i$: posición $\vec{r}_i\in\mathbb{R}^3$, velocidad $\vec{v}_i\in\mathbb{R}^3$ y masa $m_i>0$ (en el instante $t$).
+    \item Constante gravitacional $G$, factor de suavizado $\epsilon>0$, paso de tiempo $\Delta t>0$ y tamaño de bloque/tesela $B\in\mathbb{N}$ (constante, limitada por el hardware).
+\end{itemize}
+
+\subsection{Output}
+Para cada cuerpo $p_i\in S$, la posición $\vec{r}_i'=\vec{r}_i(t+\Delta t)$ y la velocidad $\vec{v}_i'=\vec{v}_i(t+\Delta t)$, definidas por
+\begin{align}
+\vec{a}_i^{*} &= G\sum_{j=0}^{N-1}\frac{m_j\,(\vec{r}_j-\vec{r}_i)}{\left(\|\vec{r}_j-\vec{r}_i\|^2+\epsilon^2\right)^{3/2}}, \label{eq:accel}\\
+\vec{v}_i' &= \vec{v}_i+\vec{a}_i^{*}\,\Delta t, \qquad
+\vec{r}_i' = \vec{r}_i+\vec{v}_i'\,\Delta t. \label{eq:integ}
+\end{align}
+La ecuación~\eqref{eq:integ} es el esquema de Euler semi-implícito (simpléctico). Todas las aceleraciones se calculan con las posiciones del instante $t$. Una simulación de $S_t$ pasos se obtiene iterando el paso $S_t$ veces.
+
+\subsection{Constraints}
+\begin{itemize}
+    \item $\epsilon>0$ y $m_i>0$ para todo $i$; el término $j=i$ aporta exactamente $\vec{0}$.
+    \item El número de procesadores físicos $P$ es finito y, típicamente, $P\ll N$. Los $N$ hilos virtuales son asignados a los $P$ procesadores por un planificador de hardware; el análisis de la Sección~\ref{sec:complexity} supone un planificador voraz.
+    \item Cada bloque de $B$ hilos dispone de una memoria compartida de capacidad limitada; el algoritmo usa $4B$ palabras por bloque.
+\end{itemize}
+
+\subsection{Assumptions}
+\begin{itemize}
+    \item Las masas son constantes ($dm_i/dt=0$) y las interacciones obedecen la mecánica newtoniana con suavizado, que evita singularidades cuando $r_{ij}\to 0$.
+    \item Para el análisis de correctitud se supone aritmética exacta; para el de complejidad, que cada operación aritmética y cada acceso a memoria tiene costo unitario (modelo PRAM). La evaluación experimental, en cambio, usa aritmética de punto flotante de 32 bits.
+    \item El paso $\Delta t$ es fijo (sin paso adaptativo).
+\end{itemize}
+
+%==========================================================
+\section{Preliminaries}
+
+\subsection{Relevant Concepts}
+Modelos RAM y PRAM (variantes EREW, CREW, CRCW); trabajo y profundidad; planificación voraz y principio de Brent; aceleración y eficiencia; algoritmo \textit{All-Pairs}; teselado en memoria compartida; algoritmo de Barnes--Hut.
+
+\subsection{Definitions}
+\begin{description}
+    \item[RAM:] Modelo abstracto de computación secuencial con un procesador y memoria de acceso en tiempo constante $\Ord(1)$.
+    \item[PRAM:] Modelo de computación paralela con $p$ procesadores idénticos, cada uno una RAM con registros propios, que comparten una memoria global y ejecutan en pasos síncronos; cada acceso a memoria cuesta una unidad de tiempo \cite{fortune1978parallelism,jaja1992introduction}.
+    \item[PRAM CREW:] Variante en la que varios procesadores pueden \textit{leer} la misma celda en un mismo paso (\textit{Concurrent Read}), pero solo uno puede \textit{escribir} en una celda dada (\textit{Exclusive Write}).
+    \item[Trabajo $W$:] Número total de operaciones ejecutadas por todos los procesadores; coincide con el tiempo en un solo procesador \cite{blelloch1996programming}.
+    \item[Profundidad $D$:] Longitud de la cadena más larga de operaciones que dependen unas de otras; es el tiempo con procesadores ilimitados \cite{blelloch1996programming}.
+    \item[Aceleración y eficiencia:] $S_p=T_1/T_p$ y $E_p=S_p/p$, con $T_p$ el tiempo con $p$ procesadores.
+    \item[All-Pairs:] Algoritmo determinista de complejidad $\Theta(N^2)$ que calcula la interacción de cada cuerpo con todos los demás.
+    \item[Teselado (\textit{tiling}):] Técnica que divide la lectura de los $N$ cuerpos en ventanas (teselas) de $B$ elementos, cargadas cooperativamente en una memoria rápida compartida y reutilizadas por los $B$ hilos del bloque.
+    \item[Barnes--Hut:] Algoritmo aproximado que organiza los cuerpos en un árbol espacial de ocho ramas (\textit{octree}) y trata un grupo lejano de cuerpos como un solo cuerpo situado en su centro de masa. Una celda de lado $s$ a distancia $d$ del cuerpo se aproxima si $s/d<\theta$ (criterio de apertura) \cite{barnes1986hierarchical}.
+\end{description}
+
+\begin{proposition}[Planificación voraz / principio de Brent \cite{brent1974parallel,cormen2022introduction}]\label{prop:brent}
+Un cómputo con trabajo $W$ y profundidad $D$ puede ejecutarse con $p$ procesadores, mediante un planificador voraz, en tiempo $T_p\le W/p+D$. Además, para cualquier planificación, $T_p\ge\max\{W/p,\,D\}$.
+\end{proposition}
+
+\subsection{Correspondencia con CUDA}
+La Tabla~\ref{tab:corr} resume cómo se mapea el modelo PRAM al kernel; la memoria compartida del bloque no tiene equivalente en la PRAM, y esa diferencia es central en la Sección~\ref{sec:complexity} \cite{nvidia_cuda_guide}.
+
+\begin{table}[h]
+\caption{Correspondencia entre el modelo PRAM y la ejecución en CUDA.}
+\label{tab:corr}
+\begin{tabular}{@{}p{0.38\linewidth}p{0.55\linewidth}@{}}
+\toprule
+Modelo PRAM & Ejecución en CUDA \\
+\midrule
+Procesador & Hilo (un hilo virtual por cuerpo) \\
+Memoria compartida global & Memoria global de la GPU (arreglos $X,Y,Z,\dots$) \\
+Memoria local del procesador & Registros del hilo \\
+Paso síncrono & Barrera de bloque; el fin del kernel es una barrera global implícita \\
+$p$ procesadores & $P$ núcleos físicos; el planificador reparte los bloques \\
+(sin equivalente) & Memoria compartida del bloque (\textit{Tesela}): memoria rápida gestionada por software \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Notation}
+La Tabla~\ref{tab:notation} reúne los símbolos usados en el documento.
+
+\begin{table}[h]
+\caption{Notación.}
+\label{tab:notation}
+\begin{tabular}{@{}p{0.2\linewidth}p{0.73\linewidth}@{}}
+\toprule
+Símbolo & Significado \\
+\midrule
+$N,\;N_s,\;M$ & Total de cuerpos, estrellas y masas dominantes ($N=N_s+M$, $M=2$) \\
+$\vec{r}_i,\vec{v}_i,m_i$ & Posición, velocidad y masa del cuerpo $i$ \\
+$G,\;\epsilon,\;\Delta t$ & Constante gravitacional, suavizado y paso de tiempo \\
+$\vec{\phi}_{ij}$ & Contribución del cuerpo $j$ a la aceleración del cuerpo $i$: $G\,m_j(\vec{r}_j-\vec{r}_i)/(\|\vec{r}_j-\vec{r}_i\|^2+\epsilon^2)^{3/2}$ \\
+$B,\;T$ & Hilos por bloque (tamaño de tesela) y número de teselas, $T=\lceil N/B\rceil$ \\
+$P,\;p$ & Procesadores físicos y procesadores del modelo (hilos concurrentes lanzados) \\
+$W,\;D,\;T_p$ & Trabajo, profundidad y tiempo con $p$ procesadores \\
+$S_p,\;E_p$ & Aceleración y eficiencia \\
+$c,\;c_L,\;c_S,\;c_I$ & Costos constantes: una interacción, una carga a la tesela, una barrera, y preparación e integración por hilo \\
+$\theta$ & Parámetro de apertura de Barnes--Hut \\
+$T_{\mathrm{AP}},\;T_{\mathrm{BH}}$ & Tiempo por paso del All-Pairs en GPU y de Barnes--Hut en CPU \\
+$S_{\mathrm{BH}}$ & $T_{\mathrm{BH}}/T_{\mathrm{AP}}$; mayor que 1 si gana el All-Pairs en GPU \\
+$N^{*}$ & Tamaño $N$ donde $S_{\mathrm{BH}}$ cruza el valor 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==========================================================
+\section{Related Work}
+
+\paragraph{Método directo.} El método \textit{All-Pairs} calcula las fuerzas exactas entre todos los pares con costo $\Theta(N^2)$ por paso. Es el más simple y preciso, pero su ejecución secuencial resulta costosa para $N$ grande. Nyland et al.~\cite{nyland2007fast} describen una implementación en GPU de este método con teselado en memoria compartida, y es la referencia práctica en la que se basa nuestro kernel.
+
+\paragraph{Métodos jerárquicos.} El algoritmo de Barnes--Hut \cite{barnes1986hierarchical} agrupa los cuerpos lejanos en un árbol espacial y reduce el costo a $\Ord(N\log N)$ a cambio de un error controlado por el parámetro de apertura $\theta$. El método multipolar rápido \cite{greengard1987fast} logra costo $\Ord(N)$ para una precisión prescrita. Ambos sacrifican exactitud y tienen estructuras de datos irregulares, más difíciles de analizar con el modelo PRAM. En este trabajo se implementa Barnes--Hut en CPU como línea base ``habitual'' para el cruce con el All-Pairs paralelo.
+
+\paragraph{Modelos de cómputo paralelo.} El modelo PRAM fue introducido por Fortune y Wyllie \cite{fortune1978parallelism} y se desarrolla ampliamente en \cite{jaja1992introduction}. El análisis por trabajo y profundidad se presenta en \cite{blelloch1996programming}, y el resultado de planificación de Brent \cite{brent1974parallel} en su forma usual en \cite{cormen2022introduction}.
+
+\paragraph{Comparación con el enfoque propuesto.} Nuestro enfoque conserva el método exacto \textit{All-Pairs}. La contribución no es un nuevo algoritmo de simulación, sino (i) un refinamiento con una especificación precisa del kernel, (ii) una prueba de correctitud, (iii) un análisis formal de trabajo, profundidad, espacio y tráfico de memoria bajo PRAM CREW, (iv) una delimitación explícita de lo que el modelo PRAM no captura en una GPU, y (v) una medición del tamaño $N$ a partir del cual un algoritmo de menor orden asintótico en CPU supera al All-Pairs con $p$ procesadores.
+
+%==========================================================
+\section{Proposed Algorithm}\label{sec:algorithm}
+
+\subsection{Description of the proposed approach}
+A cada cuerpo $p_i$ se le asigna un hilo virtual $i\in\{0,\dots,N-1\}$. Los hilos se agrupan en bloques de $B$ hilos. Cada hilo recorre las $T=\lceil N/B\rceil$ teselas: en cada una, los $B$ hilos del bloque cargan cooperativamente $B$ cuerpos a la memoria compartida, esperan en una barrera, acumulan la aceleración de esos $B$ cuerpos y esperan en otra barrera antes de cargar la siguiente tesela. Al terminar, cada hilo integra el estado de su cuerpo y escribe el resultado en su posición $i$ de un buffer de \textit{salida} distinto del de entrada. Los datos se almacenan como Structure of Arrays (SoA).
+
+Se presentan el algoritmo RAM de referencia (Algoritmo~\ref{alg:ram}), el kernel paralelo (Algoritmo~\ref{alg:kernel}) y el ciclo temporal del anfitrión (Algoritmo~\ref{alg:host}). Los cambios respecto a la versión inicial del algoritmo se describen en la Sección~\ref{sec:refinement}.
+
+\subsection{Algorithm or pseudocode}
+
+\begin{algorithm}[t]
+\caption{Paso de simulación All-Pairs en el modelo RAM (línea base).}
+\label{alg:ram}
+\begin{algorithmic}[1]
+\REQUIRE $X,Y,Z,VX,VY,VZ$ (estado en $t$), $M$, $N$, $\Delta t$, $\epsilon^2$, $G$
+\ENSURE $X',Y',Z',VX',VY',VZ'$ (estado en $t+\Delta t$)
+\FOR{$i = 0$ \TO $N-1$}
+    \STATE $\vec{a} \leftarrow (0,0,0)$
+    \FOR{$j = 0$ \TO $N-1$}
+        \STATE $\Delta\vec{r} \leftarrow (X[j]-X[i],\; Y[j]-Y[i],\; Z[j]-Z[i])$
+        \STATE $d^2 \leftarrow \|\Delta\vec{r}\|^2 + \epsilon^2$
+        \STATE $\vec{a} \leftarrow \vec{a} + G\cdot M[j]\cdot \Delta\vec{r}\,/\,(d^2)^{3/2}$
+    \ENDFOR
+    \STATE $\vec{v}_i' \leftarrow (VX[i],VY[i],VZ[i]) + \vec{a}\,\Delta t$
+    \STATE $\vec{r}_i' \leftarrow (X[i],Y[i],Z[i]) + \vec{v}_i'\,\Delta t$
+    \STATE Escribir $\vec{r}_i',\vec{v}_i'$ en la posición $i$ de los arreglos de salida
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Kernel All-Pairs $N$-Body paralelo con teselado (PRAM CREW). Se lanza con $\lceil N/B\rceil$ bloques de $B$ hilos.}
+\label{alg:kernel}
+\begin{algorithmic}[1]
+\REQUIRE Buffers de entrada $X_{in},Y_{in},Z_{in},VX_{in},VY_{in},VZ_{in}$ y masas $M$ (solo lectura); buffers de salida $X_{out},Y_{out},Z_{out},VX_{out},VY_{out},VZ_{out}$; $N$; $B$; $\Delta t$; $\epsilon^2>0$; $G$
+\ENSURE Para todo $i<N$: $\vec{r}_i'$ y $\vec{v}_i'$ escritos en la posición $i$ de los buffers de salida
+\STATE $i \leftarrow \text{ObtenerIDHiloGlobal}()$;\quad $l \leftarrow \text{ObtenerIDHiloLocal}()$
+\STATE $\text{activo} \leftarrow (i < N)$
+\IF{activo}
+    \STATE $\vec{r}_i \leftarrow (X_{in}[i],Y_{in}[i],Z_{in}[i])$;\quad $\vec{v}_i \leftarrow (VX_{in}[i],VY_{in}[i],VZ_{in}[i])$
+\ENDIF
+\STATE $\vec{a} \leftarrow (0,0,0)$
+\FOR{$t = 0$ \TO $\lceil N/B\rceil - 1$}
+    \STATE \COMMENT{Fase 1: carga cooperativa (participan los $B$ hilos del bloque, activos o no)}
+    \STATE $j \leftarrow t\cdot B + l$
+    \IF{$j < N$}
+        \STATE $\text{Tesela}[l] \leftarrow (X_{in}[j],Y_{in}[j],Z_{in}[j],M[j])$
+    \ELSE
+        \STATE $\text{Tesela}[l] \leftarrow ((0,0,0),\,0)$ \COMMENT{relleno de masa nula}
+    \ENDIF
+    \STATE $\text{SincronizarHilos}()$
+    \STATE \COMMENT{Fase 2: acumulación de aceleración sobre la tesela}
+    \IF{activo}
+        \FOR{$k = 0$ \TO $B-1$}
+            \STATE $\Delta\vec{r} \leftarrow \text{Tesela}[k].\vec{r} - \vec{r}_i$
+            \STATE $d^2 \leftarrow \|\Delta\vec{r}\|^2 + \epsilon^2$
+            \STATE $\vec{a} \leftarrow \vec{a} + G\cdot \text{Tesela}[k].m\cdot \Delta\vec{r}\,/\,(d^2)^{3/2}$
+        \ENDFOR
+    \ENDIF
+    \STATE $\text{SincronizarHilos}()$
+\ENDFOR
+\IF{activo}
+    \STATE \COMMENT{Fase 3: integración y escritura exclusiva}
+    \STATE $\vec{v}_i \leftarrow \vec{v}_i + \vec{a}\,\Delta t$
+    \STATE $\vec{r}_i \leftarrow \vec{r}_i + \vec{v}_i\,\Delta t$
+    \STATE Escribir $\vec{r}_i,\vec{v}_i$ en la posición $i$ de los buffers de salida
+\ENDIF
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Ciclo temporal en el anfitrión (doble búfer).}
+\label{alg:host}
+\begin{algorithmic}[1]
+\REQUIRE Estado inicial en el buffer $A$, buffer vacío $A'$, número de pasos $S_t$
+\STATE $\text{in} \leftarrow A$;\quad $\text{out} \leftarrow A'$
+\FOR{$s = 1$ \TO $S_t$}
+    \STATE Lanzar el Algoritmo~\ref{alg:kernel} leyendo de $\text{in}$ y escribiendo en $\text{out}$
+    \STATE Los lanzamientos sucesivos se serializan en el mismo \textit{stream}; el fin de cada kernel es una barrera global
+    \STATE Intercambiar $\text{in}$ y $\text{out}$
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Example illustrating its operation}
+
+\paragraph{Ejemplo estructural: $N=5$, $B=4$.}
+Se tienen $T=\lceil 5/4\rceil=2$ teselas y $\lceil 5/4\rceil=2$ bloques (8 hilos, de los cuales 5 son activos). La Tabla~\ref{tab:trace} muestra qué cuerpo carga cada hilo local.
+
+\begin{table}[h]
+\caption{Traza de cargas a memoria compartida para $N=5$, $B=4$ (R = cuerpo real, 0 = relleno de masa nula).}
+\label{tab:trace}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Bloque & Hilos globales $i$ & Tesela $t=0$ ($j=0..3$) & Tesela $t=1$ ($j=4..7$) \\
+\midrule
+0 & 0,1,2,3 (todos activos) & R,R,R,R & R,0,0,0 \\
+1 & 4 (activo); 5,6,7 (inactivos) & R,R,R,R & R,0,0,0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Cada hilo activo evalúa $T\cdot B=8$ interacciones: 5 con cuerpos reales (una de ellas consigo mismo, con aporte nulo) y 3 con relleno de masa cero, que también aportan $\vec{0}$. En total se evalúan $5\cdot 8=40$ interacciones, de las cuales $25=N^2$ son con cuerpos reales. El relleno cuesta operaciones adicionales, pero no cambia el orden asintótico (Sección~\ref{sec:complexity}).
+
+La traza ilustra por qué los hilos inactivos \textit{deben} participar en la carga: en el bloque 1, los hilos locales 1, 2 y 3 son inactivos ($i=5,6,7$), pero son los encargados de cargar los cuerpos $j=1,2,3$ en la tesela $t=0$. Si esos hilos terminaran antes (como en la versión inicial del algoritmo), el hilo $i=4$ leería posiciones no inicializadas de la memoria compartida.
+
+\paragraph{Verificación numérica: $N=2$, $B=2$.} Sea $G=1$, $\epsilon^2=1$, $\Delta t=0.1$, $p_0$ en $(0,0,0)$ y $p_1$ en $(1,0,0)$, ambos con $m=1$ y velocidad nula. Hay $T=1$ tesela. Para $i=0$: el término $j=0$ es nulo y el término $j=1$ tiene $\Delta\vec{r}=(1,0,0)$ y $d^2=1+1=2$, de modo que
+\[
+\vec{a}_0 = \frac{1\cdot 1\cdot(1,0,0)}{2^{3/2}} \approx (0.35355,\,0,\,0),\qquad
+\vec{v}_0' \approx (0.035355,0,0),\qquad
+\vec{r}_0' \approx (0.0035355,0,0).
+\]
+Por simetría, $\vec{a}_1\approx(-0.35355,0,0)$, $\vec{v}_1'\approx(-0.035355,0,0)$ y $\vec{r}_1'\approx(0.99646,0,0)$. Se cumple $m_0\vec{a}_0+m_1\vec{a}_1=\vec{0}$ (conservación del momento).
+
+%==========================================================
+\section{Refinement of the Proposed Algorithm}\label{sec:refinement}
+
+El análisis de la versión inicial del algoritmo reveló defectos de especificación y de sincronización. La Tabla~\ref{tab:refine} los resume junto con su corrección.
+
+\begin{table}[h]
+\caption{Defectos de la versión inicial del algoritmo y su corrección.}
+\label{tab:refine}
+\begin{tabular}{@{}p{0.04\linewidth}p{0.30\linewidth}p{0.28\linewidth}p{0.28\linewidth}@{}}
+\toprule
+ & Defecto & Consecuencia & Corrección \\
+\midrule
+R1 & Los hilos con $i\ge N$ terminaban antes de la carga cooperativa (\textit{return} anticipado) & En el último bloque, partes de la tesela quedaban sin cargar; además, las barreras no eran alcanzadas por todos los hilos & Indicador \textit{activo}: los $B$ hilos del bloque siempre participan en carga y barreras \\
+R2 & Escritura del resultado en los mismos arreglos $X,Y,Z$ que otros bloques seguían leyendo & Condición de carrera: un bloque podía leer posiciones ya actualizadas, porque los bloques no se sincronizan entre sí & Doble búfer (entrada y salida) con intercambio entre pasos (Algoritmo~\ref{alg:host}) \\
+R3 & La velocidad $\vec{v}_i$ nunca se cargaba de memoria & Integración con valor no inicializado & Se agregan los arreglos $VX,VY,VZ$ a la entrada y la salida \\
+R4 & Se calculaba la fuerza $\vec{F}_i$ y luego se dividía entre $m_i$ & Operaciones innecesarias; $m_i$ se cancela & Se acumula directamente la aceleración $\vec{a}_i$ \\
+R5 & Faltaba un algoritmo RAM de referencia y el ciclo temporal & El análisis comparativo no tenía línea base & Algoritmos~\ref{alg:ram} y \ref{alg:host} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Decisiones de diseño.} (i) Un hilo por cuerpo: así cada celda de salida tiene un único escritor, que es exactamente la condición de escritura exclusiva de CREW (Proposición~\ref{prop:crew}). (ii) El tamaño $B$ es una constante del hardware; en la implementación se fijó $B=128$ (múltiplo del tamaño del \textit{warp}, 32 hilos). (iii) La suma se hace en el mismo orden creciente de $j$ que en el Algoritmo~\ref{alg:ram}, lo que permite comparar ambos resultados numéricamente (Sección~\ref{sec:verif}).
+
+%==========================================================
+\section{Correctness Analysis}\label{sec:correctness}
+
+Sea $T=\lceil N/B\rceil$. La especificación es la dada por \eqref{eq:accel}--\eqref{eq:integ}. Se supone aritmética exacta y $\epsilon>0$.
+
+\begin{lemma}[Cobertura]\label{lem:cover}
+La función $(t,k)\mapsto tB+k$ es una biyección de $\{0,\dots,T-1\}\times\{0,\dots,B-1\}$ en $\{0,\dots,TB-1\}$, y además $N\le TB<N+B$.
+\end{lemma}
+\begin{proof}
+Por unicidad de la división con residuo, cada $j\in\{0,\dots,TB-1\}$ se escribe de forma única como $j=tB+k$ con $0\le k<B$ y $0\le t<T$. Como $T=\lceil N/B\rceil$, se cumple $N/B\le T<N/B+1$; multiplicando por $B$ resulta $N\le TB<N+B$.
+\end{proof}
+
+\begin{lemma}[Relleno neutro]\label{lem:pad}
+Si $m_j=0$, entonces $\vec{\phi}_{ij}=\vec{0}$ para todo $i$. En particular, $\vec{\phi}_{ii}=\vec{0}$.
+\end{lemma}
+\begin{proof}
+El denominador de $\vec{\phi}_{ij}$ es al menos $\epsilon^3>0$, por lo que no hay división entre cero, y el numerador contiene el factor $m_j=0$. Para $j=i$, $\vec{r}_j-\vec{r}_i=\vec{0}$.
+\end{proof}
+
+\begin{lemma}[Contenido de la tesela]\label{lem:tile}
+En la iteración $t$ del bucle, entre la primera y la segunda barrera, para todo $k\in\{0,\dots,B-1\}$ se cumple que $\text{Tesela}[k]=(\vec{r}_{tB+k},m_{tB+k})$ si $tB+k<N$, y $\text{Tesela}[k]=((0,0,0),0)$ en otro caso, donde $\vec{r}_j$ y $m_j$ son los valores del instante $t$ de la simulación.
+\end{lemma}
+\begin{proof}
+El bloque tiene exactamente $B$ hilos con identificadores locales $0,\dots,B-1$, y todos ejecutan la fase de carga (no hay retorno anticipado). El hilo $l$ escribe $\text{Tesela}[l]$ con el cuerpo $j=tB+l$ si $j<N$, o con el relleno en caso contrario. Los buffers de entrada no se modifican durante el kernel, pues las escrituras van a buffers distintos, de modo que lo leído es el estado del instante $t$. La primera barrera garantiza que todas las escrituras a $\text{Tesela}$ son visibles antes de las lecturas de la fase 2. La segunda barrera garantiza que ningún hilo comienza a sobrescribir $\text{Tesela}$ en la iteración $t+1$ antes de que todos terminen de leerla en la iteración $t$.
+\end{proof}
+
+\begin{proposition}[Ausencia de divergencia en las barreras]\label{prop:barrier}
+Todos los hilos de un bloque ejecutan exactamente $2T$ barreras, por lo que cada barrera es alcanzada por todos los hilos del bloque.
+\end{proposition}
+\begin{proof}
+Las barreras están dentro del bucle sobre $t$, cuya cota $T=\lceil N/B\rceil$ depende solo de $N$ y $B$, no del hilo. Las condiciones sobre \textit{activo} y sobre $j<N$ solo guardan el cuerpo de las fases, no las barreras.
+\end{proof}
+
+\begin{theorem}[Correctitud]\label{thm:correct}
+Para todo $i\in\{0,\dots,N-1\}$, el Algoritmo~\ref{alg:kernel} escribe en la posición $i$ de los buffers de salida los valores $\vec{r}_i'$ y $\vec{v}_i'$ definidos por \eqref{eq:accel}--\eqref{eq:integ}.
+\end{theorem}
+\begin{proof}
+Sea $i<N$ (hilo activo). Por los Lemas~\ref{lem:cover} y~\ref{lem:tile}, en la iteración $t$ y para cada $k$ el hilo suma $\vec{\phi}_{i,\,tB+k}$ si $tB+k<N$, y el término de relleno si $tB+k\ge N$. Por el Lema~\ref{lem:pad}, los términos de relleno son $\vec{0}$. Por el Lema~\ref{lem:cover}, cada $j\in\{0,\dots,TB-1\}$ aparece exactamente una vez. Por lo tanto, al terminar el bucle,
+\[
+\vec{a}=\sum_{j=0}^{TB-1}\vec{\phi}_{ij}=\sum_{j=0}^{N-1}\vec{\phi}_{ij}=\vec{a}_i^{*}.
+\]
+La fase 3 calcula $\vec{v}_i'=\vec{v}_i+\vec{a}\,\Delta t$ y $\vec{r}_i'=\vec{r}_i+\vec{v}_i'\,\Delta t$, que es \eqref{eq:integ}. Por la Proposición~\ref{prop:barrier}, la ejecución no se bloquea.
+\end{proof}
+
+\begin{proposition}[Validez bajo CREW]\label{prop:crew}
+Dentro de un lanzamiento del kernel, ninguna celda de memoria global se lee y se escribe a la vez, y toda celda escrita tiene un único escritor.
+\end{proposition}
+\begin{proof}
+La memoria global se divide en buffers de solo lectura ($X_{in},\dots,M$) y buffers de solo escritura ($X_{out},\dots$). La celda $X_{out}[i]$ (y análogas) solo es escrita por el hilo $i$. En la memoria compartida, $\text{Tesela}[l]$ es escrita únicamente por el hilo local $l$ en cada iteración, y su lectura por los $B$ hilos ocurre en una fase separada por barreras. Las lecturas concurrentes de una misma celda ($X_{in}[j]$ por varios bloques; $\text{Tesela}[k]$ por todos los hilos de un bloque) están permitidas en CREW.
+\end{proof}
+
+\paragraph{Corolario (comparación con RAM).} En aritmética exacta, el Algoritmo~\ref{alg:kernel} produce el mismo resultado que el Algoritmo~\ref{alg:ram}. Además, cada hilo suma los términos en orden creciente de $j$, igual que el algoritmo RAM, y los términos de relleno suman exactamente cero; por ello se espera que, en punto flotante, las diferencias provengan solo de optimizaciones del compilador (por ejemplo, la contracción \textit{fused multiply-add}). La Sección~\ref{sec:verif} lo contrasta experimentalmente.
+
+%==========================================================
+\section{Complexity Analysis}\label{sec:complexity}
+
+\subsection{Modelo de costo}
+Cada operación aritmética y cada acceso a memoria cuesta una unidad (modelo PRAM). Sean $c$ el costo de evaluar una interacción, $c_L$ el de cargar un elemento a la tesela, $c_S$ el de una barrera y $c_I$ el de la preparación e integración de un hilo; todos son constantes. El tamaño $B$ es una constante del hardware.
+
+\subsection{Algoritmo RAM}
+\begin{theorem}\label{thm:ram}
+El Algoritmo~\ref{alg:ram} tiene tiempo $T_{\mathrm{RAM}}(N)=cN^2+c_IN=\Theta(N^2)$.
+\end{theorem}
+\begin{proof}
+Es la suma doble $\sum_{i=0}^{N-1}\left(\sum_{j=0}^{N-1}c+c_I\right)=cN^2+c_IN$.
+\end{proof}
+
+\subsection{Tiempo por hilo, profundidad y trabajo del kernel}
+\begin{lemma}\label{lem:thread}
+El tiempo de un hilo activo del Algoritmo~\ref{alg:kernel} es
+\[
+\tau(N)=c_I+\left\lceil \tfrac{N}{B}\right\rceil\bigl(c_L+2c_S+cB\bigr)=\Theta(N).
+\]
+\end{lemma}
+\begin{proof}
+Por iteración del bucle externo, el hilo paga una carga ($c_L$), dos barreras ($2c_S$) y $B$ interacciones ($cB$); hay $\lceil N/B\rceil$ iteraciones. Por el Lema~\ref{lem:cover}, $N\le B\lceil N/B\rceil<N+B$; entonces $\tau(N)\ge cN$ y $\tau(N)\le (c+(c_L+2c_S)/B)\,N+\text{constante}$, es decir, $\tau(N)=\Theta(N)$.
+\end{proof}
+
+\begin{theorem}[Profundidad y trabajo]\label{thm:wd}
+Para el Algoritmo~\ref{alg:kernel}, $D(N)=\Theta(N)$ y $W(N)=\Theta(N^2)$.
+\end{theorem}
+\begin{proof}
+\emph{Profundidad.} Los hilos no tienen dependencias de datos entre sí salvo las barreras, cuyo costo es constante; con procesadores ilimitados todos corren a la vez y la cadena más larga es la de un hilo: $D(N)=\tau(N)=\Theta(N)$ (Lema~\ref{lem:thread}). El cuello de botella es la acumulación secuencial de $\vec{a}$ en cada hilo.
+
+\emph{Trabajo.} Hay $N$ hilos activos con costo $\tau(N)$ cada uno. Los hilos inactivos del último bloque son menos de $B$ y solo pagan cargas y barreras, $\lceil N/B\rceil(c_L+2c_S)=\Ord(N)$ cada uno, es decir $\Ord(N)$ en total (pues $B$ es constante). Luego $W(N)=N\,\tau(N)+\Ord(N)=\Theta(N^2)$.
+\end{proof}
+
+Como $T_{\mathrm{RAM}}=\Theta(N^2)$, el kernel es \textit{eficiente en trabajo}: realiza el mismo orden de trabajo que el algoritmo secuencial y solo lo reparte.
+
+\subsection{Tiempo con $p$ procesadores}
+\begin{theorem}\label{thm:tp}
+Bajo planificación voraz, $T_p(N)=\Theta\!\left(N^2/p+N\right)$. En particular, $T_p=\Theta(N^2/p)$ si $p\le N$, y $T_p=\Theta(N)$ si $p\ge N$.
+\end{theorem}
+\begin{proof}
+Por la Proposición~\ref{prop:brent} y el Teorema~\ref{thm:wd}, $T_p\le W/p+D=\Ord(N^2/p+N)$, y $T_p\ge\max\{W/p,D\}=\Omega(N^2/p+N)$. Si $p\le N$, entonces $N\le N^2/p$ y domina el primer término; si $p\ge N$, domina $N$.
+\end{proof}
+
+\begin{corollary}[Aceleración y eficiencia]\label{cor:speedup}
+Con $T_1=T_{\mathrm{RAM}}=\Theta(N^2)$:
+\[
+S_p=\Theta\!\left(\frac{pN}{N+p}\right)=\Theta(\min\{p,N\}),\qquad
+E_p=\Theta\!\left(\frac{N}{N+p}\right).
+\]
+Es decir, $S_p=\Theta(p)$ y $E_p=\Theta(1)$ mientras $p\le N$; con $p=N$ el tiempo es $\Theta(N)$; y para $p>N$ la aceleración se satura en $\Theta(N)$ y la eficiencia decae como $N/p$.
+\end{corollary}
+
+\subsection{Mejor, promedio y peor caso; recurrencia}
+Los Teoremas~\ref{thm:ram} y~\ref{thm:wd} dependen únicamente de $N$ y $B$, no de los valores de posiciones, velocidades o masas: el algoritmo es determinista y no tiene ramas que dependan de los datos (la única condición, $j<N$, depende de índices). Por lo tanto, el mejor caso, el caso promedio y el peor caso coinciden. No hay recursión, así que no se plantea una relación de recurrencia: el costo es una suma doble (Teorema~\ref{thm:ram} y Lema~\ref{lem:thread}) que se resuelve directamente. Una simulación de $S_t$ pasos cuesta $S_t$ veces lo anterior.
+
+\subsection{Espacio}
+\begin{theorem}\label{thm:space}
+El Algoritmo~\ref{alg:kernel} usa $13N$ palabras en memoria global ($7N$ de entrada y $6N$ de salida, pues las masas no se duplican), $4B$ palabras de memoria compartida por bloque y $\Ord(1)$ registros por hilo. El espacio total es $\Theta(N)$, igual que en RAM.
+\end{theorem}
+No se almacena la matriz de interacciones de tamaño $N\times N$, que requeriría $\Theta(N^2)$. El doble búfer solo multiplica por una constante el espacio de las posiciones y velocidades.
+
+\subsection{Tráfico de memoria global (fuera del modelo PRAM)}
+En la PRAM el acceso a memoria cuesta una unidad, así que el teselado no cambia $W$ ni $D$. Sin embargo, sí cambia el número de lecturas a memoria global. Sin teselado, cada uno de los $N$ hilos lee los $N$ cuerpos: $4N^2$ palabras ($x,y,z,m$) por paso. Con teselado, cada bloque lee cada cuerpo una sola vez, y hay $\lceil N/B\rceil$ bloques: $4N\lceil N/B\rceil=\Theta(N^2/B)$ palabras. El teselado reduce, por tanto, las lecturas globales en un factor $B$.
+
+\subsection{Ejemplo: $N=4$, $B=2$, $p=2$}
+Hay $T=2$ teselas y 4 hilos. Cada hilo evalúa $TB=4$ interacciones (incluida la propia, con aporte nulo), de modo que se evalúan $W=16=N^2$ interacciones en total y la profundidad es $D=4$ (en unidades de $c$). Con $p=2$ procesadores, cada uno atiende 2 hilos: $T_2=8$ interacciones, lo que cumple $T_2\le W/p+D=8+4=12$.
+
+\subsection{Barnes--Hut y modelo de cruce}
+Para una distribución de cuerpos no degenerada, construir el octree y recorrerlo para los $N$ cuerpos cuesta $T_{\mathrm{BH}}(N)=\Theta(N\log N)$ \cite{barnes1986hierarchical}; se trata de un resultado esperado, no de una cota en el peor caso, y depende de $\theta$. Con $p$ procesadores, el All-Pairs cuesta $T_{\mathrm{AP}}=\alpha N^2/p+\beta N$ (Teorema~\ref{thm:tp}). Si el primer término domina, igualar ambos costos con $T_{\mathrm{BH}}=\gamma N\log N$ da
+\[
+S_{\mathrm{BH}}(N)=\frac{T_{\mathrm{BH}}}{T_{\mathrm{AP}}}\approx\frac{\gamma\,p\,\log N}{\alpha\,N},
+\]
+que decrece con $N$ y cruza el valor 1 en $N^{*}$ tal que $N^{*}/\log N^{*}\approx(\gamma/\alpha)\,p$, es decir, $N^{*}=\Theta(p\log p)$: \textit{el cruce se desplaza hacia la derecha al aumentar $p$}. Con $p\ge N$ (procesadores ilimitados), $T_{\mathrm{AP}}=\Theta(N)<T_{\mathrm{BH}}$ y el cruce no ocurre. Es decir, el cruce lo provoca el número finito de procesadores del hardware real, no el algoritmo. Mientras la GPU no esté llena ($N\lesssim p$), $S_{\mathrm{BH}}$ crece con $N$: como $\log N$ si Barnes--Hut costara exactamente $N\log N$, y más rápido si su costo real crece más que eso.
+
+\subsection{Resumen y alcance del modelo}
+La Tabla~\ref{tab:summary} resume los resultados de complejidad.
+
+\begin{table}[h]
+\caption{Resumen de complejidad (en unidades constantes; $B$ constante).}
+\label{tab:summary}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Medida & RAM (Algoritmo~\ref{alg:ram}) & Kernel PRAM CREW (Algoritmo~\ref{alg:kernel}) \\
+\midrule
+Trabajo $W$ & $\Theta(N^2)$ & $\Theta(N^2)$ \\
+Profundidad $D$ & $\Theta(N^2)$ & $\Theta(N)$ \\
+Tiempo & $\Theta(N^2)$ & $\Theta(N^2/p+N)$ \\
+Aceleración $S_p$ & --- & $\Theta(\min\{p,N\})$ \\
+Espacio & $\Theta(N)$ & $\Theta(N)$ (+ $4B$ por bloque) \\
+Lecturas a memoria global & $\Theta(N^2)$ & $\Theta(N^2/B)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Observación sobre la profundidad.} Con $N^2$ procesadores se podría evaluar cada interacción en un procesador y sumar cada fila mediante una reducción en árbol, logrando $D=\Theta(\log N)$ con el mismo trabajo, a costa de $\Theta(N^2)$ de espacio. Nuestro algoritmo usa a lo sumo $p\le N$ procesadores, y para $p\le N$ el Teorema~\ref{thm:tp} ya da $\Theta(N^2/p)$, que es óptimo dado $W=\Theta(N^2)$; la profundidad $\Theta(N)$ no limita el rendimiento en ese rango.
+
+\paragraph{Lo que el modelo PRAM no captura.} (i) La memoria es jerárquica (global y compartida) y el acceso no cuesta una unidad. (ii) Los hilos se ejecutan en grupos (\textit{warps}) y no hay sincronía global por pasos, solo barreras por bloque y la barrera implícita al final del kernel. (iii) Los bloques no se sincronizan entre sí, lo que motiva el doble búfer. (iv) El número de procesadores físicos es finito y los bloques se ejecutan por tandas. (v) El costo de operaciones de punto flotante y de las barreras no es unitario.
+
+%==========================================================
+\section{Experimental Evaluation}\label{sec:experiments}
+
+El código fuente completo (biblioteca, pruebas, \textit{scripts} de graficación y configuración de CMake) se entrega junto con este artículo en el envío de código final; el repositorio de trabajo del equipo es \url{https://github.com/JuanJoseCastro15/NBody-PRAM-Simulation}. Se compila con \texttt{cmake -S . -B build} y \texttt{cmake --build build}; la Tabla~\ref{tab:repro} relaciona cada experimento con su ejecutable.
+
+\subsection{Experimental setup}
+La Tabla~\ref{tab:setup} resume el entorno. El tiempo de la GPU se mide en dos formas: con eventos CUDA (solo los kernels, sin copias de datos) y con reloj de pared tras sincronizar el dispositivo (experimentos con condición de paro); en este último se leen seis valores \textit{float} cada 10 pasos, un costo despreciable frente al paso.
+
+\begin{table}[h]
+\caption{Entorno experimental.}
+\label{tab:setup}
+\begin{tabular}{@{}p{0.34\linewidth}p{0.60\linewidth}@{}}
+\toprule
+Componente & Valor \\
+\midrule
+GPU & NVIDIA GeForce RTX 4050 Laptop GPU, 6 GB, 20 multiprocesadores (SM) \\
+CPU & AMD Ryzen 7 7445HS, 12 CPU lógicas visibles en WSL2 (\texttt{lscpu}) \\
+Sistema operativo & Windows 11 con WSL2, Ubuntu 26.04.1 LTS \\
+Driver NVIDIA (Windows) & 591.59 \\
+CUDA Toolkit & 13.3 (\texttt{nvcc} 13.3.73) \\
+Compilador anfitrión & GCC 15.2.0 \\
+Compilación & CMake, tipo \textit{Release}, arquitectura de GPU \texttt{native} \\
+Precisión & Punto flotante de 32 bits \\
+Parámetros del kernel & $B=128$ \\
+Parámetros físicos & $G=1$, $\epsilon^2=0.01$, $\Delta t=0.01$ \\
+Estado de energía & No se registró durante estas mediciones (ver Sección~\ref{sec:limits}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Algoritmos comparados.} (i) \textit{All-Pairs GPU}: el Algoritmo~\ref{alg:kernel}, con $p$ procesadores explícitos o con la GPU completa. (ii) \textit{All-Pairs RAM}: el Algoritmo~\ref{alg:ram} en un solo hilo de CPU. (iii) \textit{Barnes--Hut CPU}: un octree de un solo hilo, reconstruido en cada paso (el tiempo reportado lo incluye), con $\theta=0.5$, el mismo integrador y el mismo suavizado $\epsilon$ que los demás.
+
+\paragraph{Procesadores explícitos.} Una GPU no permite elegir cuántos núcleos físicos se usan. Para fijar $p$ se aplica la planificación de Brent por \textit{software}: se lanzan exactamente $p$ hilos concurrentes y cada hilo atiende $\lceil N/p\rceil$ cuerpos en rondas sucesivas. Por tanto $p$ cuenta hilos concurrentes lanzados, no núcleos físicos.
+
+\paragraph{Memoria.} Por el Teorema~\ref{thm:space}, el kernel usa $13N$ palabras de 32 bits en memoria global; para el mayor tamaño probado ($N=131\,072$) son unos $6.8$ MB, muy por debajo de los 6 GB de la GPU. La memoria no limita estos experimentos; lo hace el tiempo, $\Theta(N^2/p)$.
+
+\subsection{Test cases and datasets}
+\paragraph{Escenario.} Se usa un escenario sintético de colisión de dos masas dominantes: dos cuerpos de masa $1000$ en $(-15,-2,0)$ y $(15,2,0)$ con velocidades $(0.5,0,0)$ y $(-0.5,0,0)$, y $N-2$ estrellas de masa $1$ ubicadas en el interior de una esfera de radio $20$ (puntos uniformes en la esfera unitaria, escalados), con velocidades iniciales con cada componente uniforme en $[-0.1,0.1]$. El generador es un \texttt{mt19937} de la biblioteca estándar de C++ con semilla $42$, por lo que el escenario es exactamente reproducible.
+
+\paragraph{Limitación sobre el conjunto de validación.} Los datos de validación son sintéticos y provienen de este generador documentado; no se usó un conjunto de datos descargado de un repositorio público. No se obtuvo confirmación explícita del profesor sobre si un generador documentado satisface el requisito de usar un conjunto de una fuente pública; se declara como limitación.
+
+\paragraph{Pruebas.} Como el problema no incluye operaciones de inserción, consulta ni borrado, las pruebas equivalentes son: verificación funcional (GPU contra RAM), pruebas de rendimiento intensivas (escalamiento con $N$ y con $p$) y comparación con Barnes--Hut.
+
+\subsection{Experimental methodology}
+\begin{description}
+    \item[Exp.~A (verificación).] $N\in\{2,5,127,128,129,1000\}$, 5 pasos; se compara la salida de la GPU con la del algoritmo RAM. Los tamaños 127, 128 y 129 son frontera de bloque ($B=128$) y prueban el indicador \textit{activo} y el relleno. Criterio: diferencia máxima menor que $10^{-3}$ veces la magnitud máxima del estado.
+    \item[Exp.~B (escalamiento con $p$).] $N=2048$, $p=2^{0},2^{1},\dots,2^{13}$. Condición de paro: las dos masas dominantes a distancia menor o igual que $5$, con un tope de $3000$ pasos, de modo que todas las configuraciones realizan el mismo trabajo; todas efectuaron $190$ pasos. Se reporta la mediana de 3 repeticiones. Se reportan $T_1/T_p$ (base la misma GPU con $p=1$) y $T_{\mathrm{RAM}}/T_p$.
+    \item[Exp.~C (GPU completa, RAM y Barnes--Hut).] $N=256,\dots,131\,072$ (potencias de 2), tiempo medio por paso sobre 10 pasos, con calentamiento y la mediana de 3 repeticiones. El All-Pairs RAM se mide hasta $N=8\,192$. El error de Barnes--Hut se mide tras un paso, contra la salida del All-Pairs en GPU como referencia exacta, mediante el error relativo del cambio de velocidad $\|\Delta\vec{v}_{\mathrm{BH}}-\Delta\vec{v}_{\mathrm{ref}}\|/\|\Delta\vec{v}_{\mathrm{ref}}\|$ por cuerpo (se reportan el valor cuadrático medio y el máximo).
+    \item[Exp.~D (cruce con $p$ fijo).] $N=1024,\dots,131\,072$, $p\in\{32,128,512\}$ y GPU completa, tiempo por paso sobre 2 pasos, con calentamiento y una sola repetición. Se reporta $S_{\mathrm{BH}}=T_{\mathrm{BH}}/T_{\mathrm{AP}}$.
+\end{description}
+Los experimentos B y C usaron la mediana de tres repeticiones y el D una sola; no se reportan intervalos de variabilidad (ver Sección~\ref{sec:limits}).
+
+\begin{table}[h]
+\caption{Experimentos, ejecutables y salidas (desde la raíz del repositorio, tras compilar).}
+\label{tab:repro}
+\begin{tabular}{@{}p{0.08\linewidth}p{0.40\linewidth}p{0.46\linewidth}@{}}
+\toprule
+Exp. & Ejecución & Salida \\
+\midrule
+A & \texttt{./build/demo} & Consola (verificación y banco de pruebas) \\
+B & \texttt{./build/speedup 2048 5 3000 3} & \texttt{speedup.csv}; \texttt{src/graficar\_speedup.py} genera \texttt{speedup.png} \\
+C & \texttt{./build/cruce 10 0.5 131072 3} & \texttt{cruce.csv}; \texttt{src/graficar\_cruce.py} genera \texttt{cruce.png} \\
+D & \texttt{./build/cruce\_p 2 0.5 131072 1} & \texttt{cruce\_p.csv}; \texttt{src/graficar\_cruce\_p.py} genera \texttt{cruce\_p.png} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La animación en vivo (\texttt{stream} y \texttt{src/visor.py}) es solo una herramienta de ilustración y no interviene en ninguna medición.
+
+\subsection{Results}
+
+\subsubsection{Verificación funcional (Exp.~A)}\label{sec:verif}
+La Tabla~\ref{tab:verif} muestra que los seis casos pasan el criterio. La diferencia relativa máxima, del orden de $10^{-7}$ para $N=1000$, es la esperada de la acumulación de errores de redondeo en 32 bits y de la contracción \textit{fused multiply-add} de la GPU, y crece con $N$ porque se suman más términos. Esto contrasta empíricamente el Teorema~\ref{thm:correct} y su corolario (Sección~\ref{sec:correctness}).
+
+\begin{table}[h]
+\caption{Verificación GPU contra RAM tras 5 pasos.}
+\label{tab:verif}
+\begin{tabular}{@{}rrrrc@{}}
+\toprule
+$N$ & Diferencia máx. & Escala del estado & Diferencia relativa & Resultado \\
+\midrule
+2 & $4.7\times10^{-10}$ & 14.97 & $3.1\times10^{-11}$ & Pasa \\
+5 & $6.0\times10^{-8}$ & 14.97 & $4.0\times10^{-9}$ & Pasa \\
+127 & $4.8\times10^{-7}$ & 19.14 & $2.5\times10^{-8}$ & Pasa \\
+128 & $2.4\times10^{-7}$ & 19.14 & $1.2\times10^{-8}$ & Pasa \\
+129 & $4.8\times10^{-7}$ & 19.14 & $2.5\times10^{-8}$ & Pasa \\
+1000 & $1.1\times10^{-5}$ & 39.55 & $2.9\times10^{-7}$ & Pasa \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Escalamiento con $p$ (Exp.~B)}
+La Figura~\ref{fig:speedup} muestra el resultado ($T_{\mathrm{RAM}}=2709$ ms y $T_1=195\,080$ ms para los 190 pasos). (i) Ambas curvas crecen con $p$ y se aplanan en $p\approx N=2048$: con $p=2048,4096,8192$ el tiempo es $37.6$, $36.1$ y $38.3$ ms, es decir, agregar procesadores más allá de $p=N$ ya no ayuda, como predice el Corolario~\ref{cor:speedup}. (ii) Contra RAM, $T_{\mathrm{RAM}}/T_p$ vale $0.014$ con $p=1$ (un hilo de GPU es unas 70 veces más lento que uno de CPU), cruza el valor 1 en $p\approx20$ y llega a $72$ con $p=N$. (iii) La curva $T_1/T_p$ queda por encima de la línea teórica $\min\{p,N\}$: vale entre $2.7p$ y $3.8p$ para $2\le p\le512$ y alcanza $5.2\times10^{3}$ con $p=N$, más de dos veces $N=2048$. Esto se discute en la Sección~\ref{sec:discussion}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{speedup.png}
+\caption{Aceleración contra el número de procesadores $p$ ($N=2048$, 190 pasos, condición de paro por distancia entre las masas dominantes). Ejes logarítmicos.}
+\label{fig:speedup}
+\end{figure}
+
+\subsubsection{GPU completa, RAM y Barnes--Hut (Exp.~C)}
+La Tabla~\ref{tab:cruce} y la Figura~\ref{fig:cruce} resumen los resultados.
+
+\begin{table}[h]
+\caption{Tiempo por paso (ms), aceleración $S_{\mathrm{BH}}=T_{\mathrm{BH}}/T_{\mathrm{AP}}$ y error de Barnes--Hut ($\theta=0.5$) contra el All-Pairs exacto. ``---'': no medido.}
+\label{tab:cruce}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$N$ & GPU & Barnes--Hut & RAM & $S_{\mathrm{BH}}$ & Error rms (\%) & Error máx. (\%) \\
+\midrule
+256 & 0.0248 & 0.2369 & 0.1637 & 9.6 & 0.107 & 0.87 \\
+512 & 0.0562 & 0.9581 & 0.6379 & 17.0 & 0.164 & 1.43 \\
+1024 & 0.0884 & 2.7595 & 2.5351 & 31.2 & 0.261 & 3.12 \\
+2048 & 0.1820 & 8.2426 & 10.2530 & 45.3 & 0.402 & 3.33 \\
+4096 & 0.3745 & 23.4360 & 42.6048 & 62.6 & 0.559 & 5.49 \\
+8192 & 0.8849 & 60.8443 & 164.8831 & 68.8 & 0.696 & 11.53 \\
+16384 & 2.7868 & 156.5819 & --- & 56.2 & 0.729 & 15.72 \\
+32768 & 9.4745 & 378.1829 & --- & 39.9 & 0.720 & 13.39 \\
+65536 & 37.4935 & 863.3969 & --- & 23.0 & 0.677 & 8.15 \\
+131072 & 165.4305 & 2283.7639 & --- & 13.8 & 0.639 & 6.28 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{cruce.png}
+\caption{Izquierda: tiempo por paso de los tres algoritmos (ejes logarítmicos) con referencias $\propto N^2$ y $\propto N\log N$. Centro: $S_{\mathrm{BH}}=T_{\mathrm{BH}}/T_{\mathrm{AP}}$ (GPU completa); la línea roja marca 1. Derecha: error de Barnes--Hut.}
+\label{fig:cruce}
+\end{figure}
+
+\begin{itemize}
+    \item \textbf{GPU completa.} El tiempo crece $\times1.6$ a $\times2.4$ por cada duplicación de $N$ hasta $N=8192$, $\times3.1$ a $\times3.4$ hasta $N=32\,768$ y $\times4.0$ a $\times4.4$ desde $N=65\,536$: dos regímenes, uno lineal (domina $D=\Theta(N)$) y otro cuadrático (domina $W/p$), con la transición entre $N=8192$ y $N=65\,536$. La aceleración $S_{\mathrm{BH}}$ sube hasta un máximo de $68.8$ en $N=8192$ y luego baja hasta $13.8$ en $N=131\,072$.
+    \item \textbf{Barnes--Hut contra RAM.} Con $N=1024$ el All-Pairs secuencial es más rápido ($2.54$ contra $2.76$ ms); con $N=2048$, Barnes--Hut ya gana ($8.24$ contra $10.25$ ms), y con $N=8192$ es $2.7$ veces más rápido. Interpolando, el cruce ocurre en $N\approx1.2\times10^{3}$.
+    \item \textbf{Error de Barnes--Hut.} El error cuadrático medio crece de $0.11\,\%$ a $0.73\,\%$ ($N=16\,384$) y después baja ligeramente ($0.64\,\%$ en $N=131\,072$); el error máximo llega a $15.7\,\%$ y luego baja a $6.3\,\%$. Los valores máximos probablemente corresponden a cuerpos con aceleración muy pequeña, donde el error relativo se amplifica (hipótesis no verificada).
+    \item \textbf{Crecimiento de Barnes--Hut.} Entre $N=256$ y $131\,072$ el tiempo de Barnes--Hut crece como $N^{1.47}$, más rápido que $N\log N$ ($\approx N^{1.1}$ en ese rango).
+\end{itemize}
+
+\subsubsection{Cruce con $p$ fijo (Exp.~D)}
+La Figura~\ref{fig:cruce_p} muestra $T_{\mathrm{AP}}$ para distintos $p$ y el cociente $S_{\mathrm{BH}}$. Para $p$ fijo, el tiempo del All-Pairs escala cerca de $N^2/p$: con $N=131\,072$ los tiempos de $p=32,128,512$ están en razón $3.9{:}1$ y $4.0{:}1$ entre cada par consecutivo. Los cruces (Tabla~\ref{tab:nstar}) se obtienen por interpolación logarítmica de \texttt{cruce\_p.csv}. La GPU completa se midió en dos corridas independientes (Exp.~C y D) con los mismos $N$: sus tiempos difieren hasta $\approx33\,\%$ ($0.885$ contra $0.668$ ms en $N=8192$), mientras que los de Barnes--Hut difieren menos del $3\,\%$ salvo en $N=1024$ ($14\,\%$). Por eso la ventaja máxima de la GPU completa fue $69$ en el Exp.~C y $93$ en el Exp.~D.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{cruce_p.png}
+\caption{Izquierda: tiempo por paso del All-Pairs en GPU con $p\in\{32,128,512\}$ procesadores y con la GPU completa, y de Barnes--Hut en CPU. Derecha: $S_{\mathrm{BH}}$ en cada caso; por debajo de la línea roja gana Barnes--Hut.}
+\label{fig:cruce_p}
+\end{figure}
+
+\begin{table}[h]
+\caption{Tamaño $N^{*}$ donde Barnes--Hut (CPU) supera al All-Pairs (interpolado en escala logarítmica a partir de los CSV; ``extrapolado'': no se alcanzó el cruce en el rango medido).}
+\label{tab:nstar}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Algoritmo contra Barnes--Hut & $N^{*}$ \\
+\midrule
+All-Pairs RAM (secuencial, Exp.~C) & $\approx1.2\times10^{3}$ \\
+All-Pairs GPU, $p=32$ & $\approx1.3\times10^{3}$ \\
+All-Pairs GPU, $p=128$ & $\approx1.9\times10^{4}$ \\
+All-Pairs GPU, $p=512$ & $\approx1.4\times10^{5}$ (extrapolado; en $N=131\,072$ el cociente aún es $1.04$) \\
+All-Pairs GPU completa & no se observa hasta $N=131\,072$ ($S_{\mathrm{BH}}=13.8$ en el Exp.~C y $15.8$ en el D); extrapolación (no medida): entre $2\times10^{6}$ y $5\times10^{6}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==========================================================
+\section{Discussion}\label{sec:discussion}
+
+\subsection{Interpretación de los resultados}
+Los resultados confirman cualitativamente el análisis. Con $p$ procesadores limitado, el All-Pairs es $\Theta(N^2/p)$ y Barnes--Hut es de menor orden, de modo que el primero termina siendo superado; el tamaño $N^{*}$ donde ocurre crece con $p$ (Tabla~\ref{tab:nstar}), como predice el modelo de cruce de la Sección~\ref{sec:complexity}. Con la GPU completa, el número de hilos concurrentes es tan grande que el cruce queda por encima de $N=131\,072$, aunque la ventaja ya decrece desde $N\approx8192$. La forma de la curva $S_{\mathrm{BH}}$ (crece mientras la GPU no está llena y decrece después) es la prevista: mientras $N\lesssim p$ el All-Pairs paga la profundidad $\Theta(N)$; después paga el trabajo $\Theta(N^2/p)$.
+
+Dos matices deben tenerse presentes. Primero, la comparación no es solo ``paralelo contra secuencial'': enfrenta dos algoritmos de distinto orden asintótico en dos máquinas distintas, y Barnes--Hut es aproximado mientras que el All-Pairs es exacto. Segundo, el cruce depende de la implementación de Barnes--Hut (aquí, un solo hilo de CPU sin optimizar) y del parámetro $\theta$: una versión paralela de Barnes--Hut, o un $\theta$ mayor, desplazaría el cruce hacia valores menores de $N$, y un $\theta$ menor (más preciso) lo desplazaría hacia valores mayores.
+
+\paragraph{Coherencia entre experimentos.} Los resultados concuerdan entre sí: en el Exp.~B, $T_{\mathrm{RAM}}/T_p$ cruza el valor 1 en $p\approx20$, y en el Exp.~D el cruce con Barnes--Hut para $p=32$ ($N^{*}\approx1.3\times10^{3}$) coincide con el del All-Pairs secuencial (Exp.~C, $\approx1.2\times10^{3}$): unas decenas de hilos concurrentes de GPU rinden como un solo hilo de CPU. Además, la transición entre regímenes cerca de $N\approx8192$--$16\,384$ es del orden de la capacidad de la GPU (20 multiprocesadores con del orden de mil hilos residentes cada uno, unos $2\times10^{4}$ en total).
+
+\subsection{Comparación entre desempeño teórico y experimental}
+La Tabla~\ref{tab:theory-exp} contrasta cada predicción del análisis con lo observado.
+
+\begin{table}[h]
+\caption{Predicciones del modelo y observaciones.}
+\label{tab:theory-exp}
+\begin{tabular}{@{}p{0.30\linewidth}p{0.30\linewidth}p{0.30\linewidth}@{}}
+\toprule
+Predicción & Observación & ¿Coincide? \\
+\midrule
+$T_p=\Theta(N^2/p+N)$: régimen lineal y luego cuadrático en $N$ & $\times1.6$--$2.4$ por duplicación (hasta $N=8192$), $\times3.1$--$3.4$ (hasta $32\,768$), $\times4.0$--$4.4$ (desde $65\,536$) & Sí, con transición gradual \\
+$S_p$ se satura en $p\approx N$ & Las curvas se aplanan en $p\approx2048$ & Sí \\
+$S_p\le\min\{p,N\}$ con base $T_1=W$ & $T_1/T_p=5.2\times10^{3}>N=2048$ con $p=N$ & No (ver abajo) \\
+Con $N$ grande, $T_{\mathrm{AP}}\propto 1/p$ & Al cuadruplicar $p$, el tiempo baja $\approx4$ veces & Sí \\
+$N^{*}$ crece con $p$ (como $p\log p$) & $N^{*}\approx1.3\times10^{3},\,1.9\times10^{4},\,1.4\times10^{5}$ & Sí, pero crece más rápido \\
+$T_{\mathrm{BH}}=\Theta(N\log N)$ & $\approx N^{1.5}$ en $256\le N\le131\,072$ & No, en el rango medido \\
+Teselado reduce lecturas globales $\times B$ & No medido & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{La aceleración $T_1/T_p$ excede el máximo teórico.} Con base $T_1=W$, el modelo acota $S_p\le\min\{p,N\}$. Que lo medido sea mayor que $N$ (hasta $3.8p$ para $p\le512$, y $2.5N$ con $p=N$) indica que el $T_1$ medido no es proporcional a $W$: con un solo hilo, la GPU no puede ocultar la latencia de memoria ni solapar instrucciones, y el costo por interacción es mucho mayor que con muchos hilos. Es decir, falla el supuesto de costo unitario por operación. Por eso la curva $T_{\mathrm{RAM}}/T_p$, cuya base sí es un algoritmo secuencial bien definido, es más sólida que $T_1/T_p$.
+
+\paragraph{El cruce crece más rápido que $p\log p$.} Los cruces de la Tabla~\ref{tab:nstar} crecen $\approx15\times$ y $\approx7\times$ al cuadruplicar $p$, mientras que el modelo $N^{*}=\Theta(p\log p)$ predice un factor entre $5$ y $6$. La causa probable es que Barnes--Hut crece más rápido que $N\log N$ en el rango medido (exponente cercano a $1.5$); sospechamos el acceso irregular a memoria al recorrer el árbol, pero no lo verificamos con un perfilador.
+
+\subsection{Limitaciones}\label{sec:limits}
+\begin{itemize}
+    \item \textbf{Mediciones.} Los experimentos B y C usaron la mediana de tres repeticiones y el D una sola, sin intervalos de variabilidad; la comparación entre C y D, que miden la GPU completa con los mismos $N$, muestra diferencias de hasta $\approx33\,\%$ en el tiempo de la GPU. Además, una primera corrida del banco de pruebas de rendimiento midió tiempos de GPU entre tres y cinco veces mayores para el mismo $N$ que las corridas posteriores usadas aquí; atribuimos la diferencia, sin haberlo comprobado, al estado de energía o de relojes de la laptop. No se registró si la laptop estaba conectada a la corriente ni su modo de energía durante ninguna de las mediciones, por lo que esta fuente de variabilidad no pudo controlarse.
+    \item \textbf{Datos.} Un único escenario sintético con una sola semilla; no se usó un conjunto público (Sección~\ref{sec:experiments}).
+    \item \textbf{Hardware.} Una sola GPU de consumo y $p$ máximo de $4N$ hilos; $p$ cuenta hilos concurrentes, no núcleos.
+    \item \textbf{Barnes--Hut.} Implementación de un solo hilo, un único $\theta$, y error medido solo tras un paso.
+    \item \textbf{Teselado.} No se implementó una versión sin teselado, así que la reducción de lecturas globales en un factor $B$ es teórica y no medida.
+    \item \textbf{Física y numérica.} Integración de Euler semi-implícito con $\Delta t$ fijo: en encuentros cercanos produce errores que la correctitud (que es respecto a la especificación) no cubre. Aritmética de 32 bits. Las masas dominantes son cuerpos newtonianos, no agujeros negros.
+    \item \textbf{Tiempos medidos de forma distinta.} Se mezclan eventos CUDA (solo kernels) y reloj de pared (incluye sincronización); BH incluye la construcción del árbol.
+\end{itemize}
+
+\subsection{Posibles mejoras}
+(i) Usar la raíz inversa (\texttt{rsqrtf}) en lugar de una raíz y una división. (ii) Aprovechar la tercera ley de Newton ($\vec{\phi}_{ij}$ y $\vec{\phi}_{ji}$ son opuestas) para reducir $W$ a la mitad, a costa de escrituras concurrentes que violarían la escritura exclusiva de CREW. (iii) Medir una versión sin teselado para cuantificar el efecto sobre el tráfico de memoria y el tiempo. (iv) Paralelizar Barnes--Hut en CPU, o implementarlo en GPU, y variar $\theta$. (v) Usar un integrador de mayor orden (leapfrog o Hermite) y paso adaptativo. (vi) Repetir las mediciones con intervalos de confianza, más escenarios y un conjunto público de validación. (vii) Perfilar con herramientas de NVIDIA para separar el efecto de la latencia, el ancho de banda y la ocupación.
+
+%==========================================================
+\section{Conclusion}\label{sec:conclusion}
+
+\paragraph{Hallazgos principales.} (i) El kernel All-Pairs con teselado, mapeado a PRAM CREW, tiene trabajo $\Theta(N^2)$, profundidad $\Theta(N)$ y tiempo $\Theta(N^2/p+N)$, es correcto y eficiente en trabajo. (ii) Los tiempos medidos reproducen los dos regímenes previstos y la saturación en $p\approx N$. (iii) Un algoritmo de menor orden asintótico en CPU (Barnes--Hut) supera al All-Pairs con $p$ limitado a partir de un $N^{*}$ que crece con $p$: $\approx1.3\times10^{3}$, $1.9\times10^{4}$ y $1.4\times10^{5}$ para $p=32,128,512$; con la GPU completa no se observa cruce hasta $N=131\,072$. (iv) El modelo PRAM describe bien las tendencias, pero no los factores constantes: la jerarquía de memoria y la latencia hacen que $T_1/T_p$ exceda el máximo teórico, y el cruce se desplaza más de lo previsto.
+
+\paragraph{Contribuciones.} Un algoritmo especificado con precisión y su prueba de correctitud; un análisis formal de trabajo, profundidad, espacio y tráfico de memoria; una evaluación experimental que contrasta teoría y medición, incluida la comparación con Barnes--Hut; y una implementación reproducible.
+
+\paragraph{Trabajo futuro.} Las mejoras de la Sección~\ref{sec:discussion}: medir el efecto del teselado, repetir las mediciones con rigor estadístico, usar datos públicos, paralelizar Barnes--Hut, y explorar integradores y precisión mixta.
+
+%==========================================================
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{referencias}
+
+\end{document}

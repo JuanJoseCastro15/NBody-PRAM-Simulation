@@ -4,7 +4,7 @@
 #include <cmath>
 #include <vector>
 
-#include "nbody.cuh"  // State, Params
+#include "nbody_core.hpp"  // State, Params
 
 namespace nbody {
 

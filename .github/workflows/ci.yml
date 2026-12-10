@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpu:
+    # Los runners de GitHub no tienen GPU: se compilan y prueban las partes de CPU
+    # (algoritmo RAM y Barnes-Hut). Los kernels CUDA se verifican localmente con ctest.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Compilar
+        run: cmake --build build --parallel
+      - name: Pruebas
+        run: ctest --test-dir build --output-on-failure
