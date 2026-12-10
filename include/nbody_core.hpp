@@ -34,7 +34,7 @@ inline void step_ram(const State& in, State& out, const Params& p) {
             const float dz = in.z[j] - in.z[i];
             const float d2 = dx * dx + dy * dy + dz * dz + p.eps2;
             const float s = p.G * in.m[j] / (d2 * std::sqrt(d2));
-            ax += s * dx; ay += s * dy; az += s * dz;
+            ax -= s * dx; ay += s * dy; az += s * dz;
         }
         out.vx[i] = in.vx[i] + ax * p.dt;
         out.vy[i] = in.vy[i] + ay * p.dt;
